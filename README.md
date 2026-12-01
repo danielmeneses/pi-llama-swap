@@ -82,6 +82,8 @@ Load order: **defaults → `~/.pi/agent/pi-llama-swap.json` → environment vari
 
 Context size is auto-detected from llama-swap's `/v1/models` and `/running` endpoints at startup, with a default of **256K** when nothing reports a value. User overrides set via `/llama-swap-set-context-length` take precedence over all auto-detected values.
 
+The upstream `/props` probe under `/running` runs only when llama-swap itself is addressed on loopback — its backends are then on the client's own machine, and any host name in their internal proxy URL resolves here too. For a remote llama-swap, context comes from `/v1/models` and `cmd` parsing.
+
 ```bash
 # Restrict permissions when storing API keys
 chmod 600 ~/.pi/agent/pi-llama-swap.json
