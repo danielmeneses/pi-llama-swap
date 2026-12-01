@@ -108,9 +108,11 @@ export function extractMaxTokensFromModelEntry(entry: OpenAIModelEntry): number 
 	if (meta && typeof meta === "object") {
 		const llamaswap = (meta as Record<string, unknown>).llamaswap;
 		if (llamaswap && typeof llamaswap === "object") {
+			const ls = llamaswap as Record<string, unknown>;
 			const fromLs =
-				toPositiveInt((llamaswap as Record<string, unknown>).output_length) ??
-				toPositiveInt((llamaswap as Record<string, unknown>).max_tokens);
+				toPositiveInt(ls.maxTokens) ??
+				toPositiveInt(ls.output_length) ??
+				toPositiveInt(ls.max_tokens);
 			if (fromLs) {
 				return fromLs;
 			}
@@ -151,6 +153,9 @@ export function parseContextFromCmd(cmd: string): number | undefined {
 	return undefined;
 }
 
+/** Loopback host names (the client's own machine). */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
 /**
  * Fetches n_ctx from a running llama-server upstream `/props` endpoint.
  * @param proxyUrl - Upstream base URL (e.g. `http://localhost:5802`).
@@ -159,7 +164,11 @@ export function parseContextFromCmd(cmd: string): number | undefined {
 async function fetchUpstreamContext(proxyUrl: string): Promise<number | undefined> {
 	const url = `${proxyUrl.replace(/\/$/, "")}/props`;
 	try {
-		const response = await fetch(url, { method: "GET", headers: { Accept: "application/json" } });
+		const response = await fetch(url, {
+			method: "GET",
+			headers: { Accept: "application/json" },
+			signal: AbortSignal.timeout(2_000),
+		});
 		if (!response.ok) {
 			return undefined;
 		}
@@ -171,7 +180,8 @@ async function fetchUpstreamContext(proxyUrl: string): Promise<number | undefine
 }
 
 /**
- * Fetches context hints from GET /running (upstream /props, else cmd parse).
+ * Fetches context hints from GET /running (upstream /props when llama-swap
+ * runs on the client's own machine, else cmd parse).
  * @param serverOrigin - llama-swap root URL (no `/v1`).
  * @param apiKey - Optional Bearer token.
  * @returns Map of model id → context tokens.
@@ -206,6 +216,13 @@ export async function loadContextFromRunning(
 	}
 
 	const processes = payload.running ?? [];
+	let originHost = "";
+	try {
+		originHost = new URL(serverOrigin).hostname.toLowerCase();
+	} catch {
+		originHost = "";
+	}
+	const isLlamaSwapLocal = LOOPBACK_HOSTS.has(originHost);
 	await Promise.all(
 		processes.map(async (proc) => {
 			if (!proc.model) {
@@ -213,7 +230,9 @@ export async function loadContextFromRunning(
 			}
 
 			let ctx: number | undefined;
-			if (proc.proxy) {
+			// Only expect proxy to be the correct host from the client perspective and possibly
+			// reachable if llama-swap is local.
+			if (isLlamaSwapLocal && proc.proxy) {
 				ctx = await fetchUpstreamContext(proc.proxy);
 			}
 			if (!ctx && proc.cmd) {

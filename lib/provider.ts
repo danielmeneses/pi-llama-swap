@@ -6,6 +6,13 @@ import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-codin
 
 import { buildModelLimits, resolveContextWindow, resolveMaxTokens } from "./context.js";
 import { fetchModels, LlamaSwapClientError } from "./client.js";
+import {
+	extractCompat,
+	extractInput,
+	extractName,
+	extractReasoning,
+	extractThinkingLevelMap,
+} from "./metadata.js";
 import { buildBaseUrl } from "./url.js";
 import type { LlamaSwapConfig, OpenAIModelEntry, RefreshResult } from "./types.js";
 
@@ -21,6 +28,44 @@ export const NO_AUTH_API_KEY_PLACEHOLDER = "local-no-auth";
 let hasRegisteredProvider = false;
 
 /**
+ * Maps a single OpenAI model entry to a pi provider model definition, pulling
+ * `reasoning`/`input`/`maxTokens`/`thinkingLevelMap`/`compat`/`name` from the
+ * `capabilities` + `meta.llamaswap` metadata llama-swap serves. Falls back to
+ * safe defaults for entries with no metadata.
+ * @param model - Model entry from GET /v1/models.
+ * @param contextByModel - Resolved context window per model id.
+ * @param maxTokensByModel - Resolved max output tokens per model id.
+ * @returns Pi-compatible model config.
+ */
+export function mapModelToPi(
+	model: OpenAIModelEntry,
+	contextByModel: Map<string, number>,
+	maxTokensByModel: Map<string, number>,
+): ProviderModelConfig {
+	const contextWindow = resolveContextWindow(model.id, contextByModel);
+	const maxTokens =
+		maxTokensByModel.get(model.id) ?? resolveMaxTokens(model.id, maxTokensByModel, contextWindow);
+
+	const config: ProviderModelConfig = {
+		id: model.id,
+		name: extractName(model),
+		reasoning: extractReasoning(model),
+		input: extractInput(model),
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow,
+		maxTokens,
+	};
+
+	const thinkingLevelMap = extractThinkingLevelMap(model);
+	if (thinkingLevelMap) config.thinkingLevelMap = thinkingLevelMap;
+
+	const compat = extractCompat(model);
+	if (compat) config.compat = compat;
+
+	return config;
+}
+
+/**
  * Maps OpenAI model entries to pi provider model definitions.
  * @param entries - Models from GET /v1/models.
  * @param contextByModel - Resolved context window per model id.
@@ -32,21 +77,7 @@ export function mapOpenAIModelsToPi(
 	contextByModel: Map<string, number>,
 	maxTokensByModel: Map<string, number>,
 ): ProviderModelConfig[] {
-	return entries.map((model) => {
-		const contextWindow = resolveContextWindow(model.id, contextByModel);
-		const maxTokens = resolveMaxTokens(model.id, maxTokensByModel, contextWindow);
-		const name = typeof model.name === "string" && model.name.length > 0 ? model.name : model.id;
-
-		return {
-			id: model.id,
-			name,
-			reasoning: false,
-			input: ["text", "image"] as ("text" | "image")[],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow,
-			maxTokens,
-		};
-	});
+	return entries.map((model) => mapModelToPi(model, contextByModel, maxTokensByModel));
 }
 
 /**
@@ -90,13 +121,17 @@ export function registerLlamaSwapProvider(
 export async function refreshProvider(
 	pi: ExtensionAPI,
 	config: LlamaSwapConfig,
-	options?: { isInitial?: boolean },
+	options?: { isInitial?: boolean; silent?: boolean },
 ): Promise<RefreshResult> {
 	const baseUrl = buildBaseUrl(config);
 
 	try {
 		const entries = await fetchModels(baseUrl, config.apiKey);
-		const { contextByModel, maxTokensByModel } = await buildModelLimits(entries, config, config.contextOverrides);
+		const { contextByModel, maxTokensByModel } = await buildModelLimits(
+			entries,
+			config,
+			config.contextOverrides,
+		);
 		const models = mapOpenAIModelsToPi(entries, contextByModel, maxTokensByModel);
 
 		if (hasRegisteredProvider) {
@@ -106,7 +141,12 @@ export async function refreshProvider(
 
 		return { baseUrl, modelCount: models.length };
 	} catch (err) {
-		const message = err instanceof LlamaSwapClientError ? err.message : err instanceof Error ? err.message : String(err);
+		const message =
+			err instanceof LlamaSwapClientError
+				? err.message
+				: err instanceof Error
+					? err.message
+					: String(err);
 
 		if (options?.isInitial) {
 			registerLlamaSwapProvider(pi, config, []);
