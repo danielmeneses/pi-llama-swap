@@ -5,6 +5,7 @@ Pi coding agent extension that registers a **llama-swap** provider and discovers
 ## What it does
 
 - Injects provider `llama-swap` with models from `GET /v1/models`
+- Consumes llama-swap's `capabilities` + `metadata` (PR #842 + the `meta.llamaswap` feature) to populate pi's `reasoning`, `input`, `maxTokens`, `thinkingLevelMap`, and `compat` per model — see [Metadata mapping](#metadata-mapping)
 - Resolves per-model context from llama-swap APIs (`/v1/models`, `/running`) with 256K default — see [Context window](#context-window-per-model)
 - Uses OpenAI Chat Completions API (`openai-completions`) for streaming
 - Reads optional config from `~/.pi/agent/pi-llama-swap.json` to override defaults
@@ -32,6 +33,7 @@ In pi: `/model` → pick `llama-swap/your-model-id`.
 
 | Command | Args | Description |
 |---------|------|-------------|
+| `/llama-swap:refresh` | — | Re-fetch `/v1/models` and re-register the provider without restarting pi (picks up config edits, new models, or `LLAMA_SWAP_URL` changes) |
 | `/llama-swap-set-context-length` | `<number>` or `auto` | Override context window for the current model (`auto` removes override and uses auto-detection) |
 
 Verify from CLI:
@@ -84,6 +86,57 @@ Context size is auto-detected from llama-swap's `/v1/models` and `/running` endp
 
 The upstream `/props` probe under `/running` runs only when llama-swap itself is addressed on loopback — its backends are then on the client's own machine, and any host name in their internal proxy URL resolves here too. For a remote llama-swap, context comes from `/v1/models` and `cmd` parsing.
 
+### Metadata mapping
+
+Per-model capabilities and metadata authored in llama-swap's `config.yaml` are consumed from `/v1/models` and mapped onto pi's `ProviderModelConfig`:
+
+| pi field | `/v1/models` path |
+|---|---|
+| `id` | `id` |
+| `name` | `meta.llamaswap.name` → top-level `name` → `id` |
+| `contextWindow` | `context_length` (top-level) |
+| `input` | `architecture.input_modalities` (`["text","image"]`); adds `image` when `capabilities.vision` is true; defaults to `["text","image"]` when nothing is reported |
+| `reasoning` | `meta.llamaswap.reasoning` (default `false`) |
+| `maxTokens` | `meta.llamaswap.maxTokens` |
+| `thinkingLevelMap` | `meta.llamaswap.thinkingLevelMap` (verbatim, `null` = unsupported level) |
+| `compat` | `meta.llamaswap.compat` (verbatim, incl. `chatTemplateKwargs` with `$var` placeholders) |
+
+`cmd`/`cmdStop`/`env` are **not** exposed by `/v1/models` — only `capabilities` + `metadata` — so serving llama-swap over the wire (LAN or tunnel) leaks no launch commands or secrets.
+
+Author the metadata once in llama-swap's `config.yaml` (the SSOT); this extension only reads it back — no per-backend detection:
+
+```yaml
+# llama-swap config.yaml
+models:
+  my-reasoning-model:
+    cmd: llama-server ...
+    capabilities:
+      in: [text, image]
+      tools: true
+      context: 262144
+    metadata:
+      reasoning: true
+      maxTokens: 131072
+      thinkingLevelMap:
+        off: "low"
+        minimal: null
+        low: "low"
+        medium: "medium"
+        high: null
+        xhigh: "xhigh"
+        max: null
+      compat:
+        supportsDeveloperRole: false
+        supportsReasoningEffort: false
+        thinkingFormat: "chat-template"
+        chatTemplateKwargs:
+          enable_thinking: { "$var": "thinking.enabled" }
+          reasoning_effort: { "$var": "thinking.effort", omitWhenOff: true }
+          preserve_thinking: true
+```
+
+Models with no metadata fall back to safe defaults (`reasoning: false`, context from `/running` or 256K, `input: ["text","image"]`) — the pre-existing behavior.
+
 ```bash
 # Restrict permissions when storing API keys
 chmod 600 ~/.pi/agent/pi-llama-swap.json
@@ -119,14 +172,16 @@ Without a key, extension uses placeholder `local-no-auth` so models appear in `/
 
 ```
 pi-llama-swap/
-├── index.ts          # Extension entry
+├── index.ts          # Extension entry (commands: /llama-swap:refresh, /llama-swap-set-context-length)
 ├── lib/
 │   ├── config.ts     # Load ~/.pi/agent/pi-llama-swap.json
 │   ├── url.ts        # URL building
 │   ├── client.ts     # GET /v1/models
 │   ├── context.ts    # Context window from llama-swap APIs
-│   ├── provider.ts   # registerProvider
+│   ├── metadata.ts   # Extract capabilities + meta.llamaswap -> pi fields
+│   ├── provider.ts   # mapOpenAIModelsToPi + registerProvider
 │   └── types.ts
+├── test/             # vitest (metadata + provider mapping)
 ├── package.json
 └── README.md
 ```

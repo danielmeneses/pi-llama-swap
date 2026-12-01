@@ -108,9 +108,11 @@ export function extractMaxTokensFromModelEntry(entry: OpenAIModelEntry): number 
 	if (meta && typeof meta === "object") {
 		const llamaswap = (meta as Record<string, unknown>).llamaswap;
 		if (llamaswap && typeof llamaswap === "object") {
+			const ls = llamaswap as Record<string, unknown>;
 			const fromLs =
-				toPositiveInt((llamaswap as Record<string, unknown>).output_length) ??
-				toPositiveInt((llamaswap as Record<string, unknown>).max_tokens);
+				toPositiveInt(ls.maxTokens) ??
+				toPositiveInt(ls.output_length) ??
+				toPositiveInt(ls.max_tokens);
 			if (fromLs) {
 				return fromLs;
 			}

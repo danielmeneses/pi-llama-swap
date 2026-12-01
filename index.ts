@@ -1,9 +1,10 @@
 /**
  * Pi extension entry: llama-swap provider with dynamic model discovery.
  *
- * Usage: pi -e /path/to/pi-llama-swap
+ * Usage: pi -e /path/to/pi-llama-swap  (or live-linked into ~/.pi/agent/extensions/)
  *
  * Config (optional): ~/.pi/agent/pi-llama-swap.json overrides defaults.
+ * Env (optional): LLAMA_SWAP_URL / LLAMA_SWAP_PORT / LLAMA_SWAP_API_KEY.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -22,6 +23,19 @@ export default async function llamaSwapExtension(pi: ExtensionAPI): Promise<void
 	if (result.error) {
 		console.warn(`[llama-swap] ${result.error}`);
 	}
+
+	pi.registerCommand("llama-swap:refresh", {
+		description: "Re-fetch models from llama-swap /v1/models and re-register the provider",
+		handler: async (_args, ctx) => {
+			const fresh = await loadConfig();
+			const r = await refreshProvider(pi, fresh);
+			if (r.error) {
+				ctx.ui.notify(`llama-swap refresh failed: ${r.error}`, "error");
+				return;
+			}
+			ctx.ui.notify(`llama-swap refreshed: ${r.modelCount} models from ${r.baseUrl}.`);
+		},
+	});
 
 	pi.registerCommand("llama-swap-set-context-length", {
 		description: "Set or clear context window override for the current model",
@@ -43,8 +57,8 @@ export default async function llamaSwapExtension(pi: ExtensionAPI): Promise<void
 
 				await saveContextOverride(model.id, undefined);
 				// ponyail: reload config + refresh to pick up removed override
-				const config = await loadConfig();
-				await refreshProvider(pi, config);
+				const fresh = await loadConfig();
+				await refreshProvider(pi, fresh);
 				ctx.ui.notify(`Context override removed for ${model.id}. Now auto-detected.`);
 				return;
 			}
@@ -66,8 +80,8 @@ export default async function llamaSwapExtension(pi: ExtensionAPI): Promise<void
 
 			await saveContextOverride(model.id, ctxSize);
 			// ponyail: reload config + refresh to pick up new override
-			const config = await loadConfig();
-			await refreshProvider(pi, config);
+			const fresh = await loadConfig();
+			await refreshProvider(pi, fresh);
 			ctx.ui.notify(`Context window for ${model.id} set to ${ctxSize}.`);
 		},
 	});
